@@ -50,3 +50,7 @@ Continuous running log of observations, design decisions, dead ends, surprises, 
 - **What broke:** `npx tsc --noEmit` failed on `tests/harness.test.ts(109,28)` with `TS2322: Type 'Uint8Array<ArrayBufferLike>' is not assignable to type 'BlobPart'` (TypeScript 5.7 narrowed `BlobPart` to `ArrayBufferView<ArrayBuffer>`, excluding `SharedArrayBuffer`).
 - **Fix:** Changed `zip.generateAsync({ type: "uint8array" })` to `zip.generateAsync({ type: "arraybuffer" })` in the ZIP ingest test.
 - **Re-check (`exitCode: 1`):** `tsc --noEmit`, `vitest run` (5/5 tests, 150 seeded sessions), `npm run build`, and `gitleaks detect` all passed cleanly.
+
+### Surprise — `gitleaks --no-git` vs Tracked Git Scan
+- Running `gitleaks detect --source . --no-git` scanned 51 MB including `node_modules/`, `.next/`, and gitignored `.env.local`, producing 11 false/untracked hits.
+- After `git init` and committing tracked source files (with `.env.local`, `node_modules`, `.next`, and `*.tsbuildinfo` gitignored), `gitleaks detect --source .` scanned 468 KB across git history and reported **0 leaks found**.

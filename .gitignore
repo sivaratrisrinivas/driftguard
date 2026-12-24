@@ -10,3 +10,4 @@ shots
 *.log
 .DS_Store
 public/pdf.worker.min.mjs
+*.tsbuildinfo
