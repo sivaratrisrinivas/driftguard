@@ -612,12 +612,13 @@ export function exportCanvasCsv(
   const rows = [header.map(escapeCsvCell).join(",")];
   for (const sub of sortedSubs) {
     const g = canonicalGrades.get(sub.externalKey);
-    const finalScore =
-      g !== undefined ? (g.reconciledScore ?? g.totalScore) : "";
-    const letter =
-      g !== undefined
-        ? scoreToLetterGrade(scoreToPercent(Number(finalScore), maxPts))
-        : "";
+    const agreed = getAgreedScore({
+      submissionKey: sub.externalKey,
+      allGrades: grades,
+      rubric,
+    });
+    const finalScore = agreed !== null ? agreed.score : "";
+    const letter = agreed !== null ? agreed.letterGrade : "";
     const reconciled =
       g !== undefined && g.reconciledScore !== null ? "Yes" : "No";
 
@@ -629,7 +630,11 @@ export function exportCanvasCsv(
       finalScore,
       letter,
       reconciled,
-      ...rubric.map((c) => (g ? (g.criterionScores[c.id] ?? 0) : "")),
+      ...rubric.map((c) =>
+        agreed && agreed.criterionScores
+          ? (agreed.criterionScores[c.id] ?? 0)
+          : ""
+      ),
       g ? g.comment : "",
     ];
     rows.push(row.map(escapeCsvCell).join(","));

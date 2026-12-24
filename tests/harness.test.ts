@@ -675,3 +675,141 @@ describe("Bug 4: Drift alarm compares against the teacher's agreed score", () =>
     expect(secondAlarmFired).toBe(false);
   });
 });
+
+describe("Bug 5: Canvas CSV criterion scores match the agreed final score", () => {
+  it("44+44, then 35+35 with Keep Newer exports 70, 35, 35; custom reconciled score leaves criterion cells blank; every row with criteria sums to final score", () => {
+    const twoCritRubric: RubricCriterion[] = [
+      {
+        id: "c1",
+        name: "Argument",
+        maxPoints: 50,
+        anchors: { high: "H", mid: "M", low: "L" },
+      },
+      {
+        id: "c2",
+        name: "Evidence",
+        maxPoints: 50,
+        anchors: { high: "H", mid: "M", low: "L" },
+      },
+    ];
+
+    const subs = getDemoSubmissions().slice(0, 3);
+    const grades = [
+      // Student 0: 44+44=88, repeat 35+35=70, Keep Newer -> reconciledScore=70
+      {
+        slotIndex: 0,
+        submissionKey: subs[0].externalKey,
+        isSilentAnchor: false,
+        criterionScores: { c1: 44, c2: 44 },
+        totalScore: 88,
+        letterGrade: "B+",
+        comment: "Original",
+        reconciledScore: 70,
+        recheckCompleted: false,
+        gradedAt: "2026-12-24T00:00:00.000Z",
+      },
+      {
+        slotIndex: 3,
+        submissionKey: subs[0].externalKey,
+        isSilentAnchor: true,
+        criterionScores: { c1: 35, c2: 35 },
+        totalScore: 70,
+        letterGrade: "C-",
+        comment: "Repeat",
+        reconciledScore: null,
+        recheckCompleted: false,
+        gradedAt: "2026-12-24T00:05:00.000Z",
+      },
+      // Student 1: 45+45=90, repeat 35+35=70, custom reconciled to 80 (no matching breakdown -> blank cells)
+      {
+        slotIndex: 1,
+        submissionKey: subs[1].externalKey,
+        isSilentAnchor: false,
+        criterionScores: { c1: 45, c2: 45 },
+        totalScore: 90,
+        letterGrade: "A-",
+        comment: "Original",
+        reconciledScore: 80,
+        recheckCompleted: false,
+        gradedAt: "2026-12-24T00:01:00.000Z",
+      },
+      {
+        slotIndex: 4,
+        submissionKey: subs[1].externalKey,
+        isSilentAnchor: true,
+        criterionScores: { c1: 35, c2: 35 },
+        totalScore: 70,
+        letterGrade: "C-",
+        comment: "Repeat",
+        reconciledScore: null,
+        recheckCompleted: false,
+        gradedAt: "2026-12-24T00:06:00.000Z",
+      },
+      // Student 2: normal un-reconciled grade 40+42=82
+      {
+        slotIndex: 2,
+        submissionKey: subs[2].externalKey,
+        isSilentAnchor: false,
+        criterionScores: { c1: 40, c2: 42 },
+        totalScore: 82,
+        letterGrade: "B-",
+        comment: "Steady",
+        reconciledScore: null,
+        recheckCompleted: false,
+        gradedAt: "2026-12-24T00:02:00.000Z",
+      },
+    ];
+
+    const csv = exportCanvasCsv(subs, grades, twoCritRubric);
+    const lines = csv.trim().split("\n");
+    expect(lines).toHaveLength(4);
+
+    // Simple RFC-4180 parser for test assertions
+    const parseRow = (line: string): string[] => {
+      const cols: string[] = [];
+      let cur = "";
+      let inQ = false;
+      for (let i = 0; i < line.length; i++) {
+        const ch = line[i];
+        if (inQ) {
+          if (ch === '"' && line[i + 1] === '"') {
+            cur += '"';
+            i++;
+          } else if (ch === '"') {
+            inQ = false;
+          } else {
+            cur += ch;
+          }
+        } else if (ch === '"') {
+          inQ = true;
+        } else if (ch === ",") {
+          cols.push(cur);
+          cur = "";
+        } else {
+          cur += ch;
+        }
+      }
+      cols.push(cur);
+      return cols;
+    };
+
+    const dataRows = lines.slice(1).map(parseRow);
+    // Columns: 0=Student, 1=ID, 2=SIS, 3=Filename, 4=Final Score, 5=Letter, 6=Reconciled, 7=c1, 8=c2, 9=Comments
+    const row0 = dataRows.find((r) => r[1] === subs[0].studentId)!;
+    expect([row0[4], row0[7], row0[8]]).toEqual(["70", "35", "35"]);
+
+    const row1 = dataRows.find((r) => r[1] === subs[1].studentId)!;
+    expect([row1[4], row1[7], row1[8]]).toEqual(["80", "", ""]);
+
+    // For every row with criterion scores, they must add up to the final score
+    for (const r of dataRows) {
+      const finalScore = Number(r[4]);
+      const critCells = [r[7], r[8]];
+      const hasCriteria = critCells.some((c) => c !== "");
+      if (hasCriteria) {
+        const sum = critCells.reduce((acc, c) => acc + Number(c), 0);
+        expect(sum).toBe(finalScore);
+      }
+    }
+  });
+});
