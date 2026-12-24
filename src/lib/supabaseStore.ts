@@ -31,13 +31,25 @@ export function generateSessionToken(): string {
   return "dg_" + crypto.randomUUID().replace(/-/g, "");
 }
 
+const clientCache = new Map<string, SupabaseClient>();
+
 function makeClient(headers: Record<string, string>): SupabaseClient | null {
   const cfg = getSupabaseConfig();
   if (!cfg) return null;
-  return createClient(cfg.url, cfg.key, {
-    auth: { persistSession: false, autoRefreshToken: false },
+  const cacheKey = `${headers["x-driftguard-token"] ?? ""}|${headers["x-driftguard-owner"] ?? ""}`;
+  const existing = clientCache.get(cacheKey);
+  if (existing) return existing;
+  const client = createClient(cfg.url, cfg.key, {
+    auth: {
+      persistSession: false,
+      autoRefreshToken: false,
+      detectSessionInUrl: false,
+      storageKey: `dg-sb-${cacheKey.slice(0, 24)}`,
+    },
     global: { headers },
   });
+  clientCache.set(cacheKey, client);
+  return client;
 }
 
 // LocalStorage fallback helpers

@@ -68,3 +68,11 @@ Continuous running log of observations, design decisions, dead ends, surprises, 
 
 - **What broke on live test:** Playwright launched Fast-Track Demo, verified `Synced` with Supabase Postgres, and immediately checked `page.url`, which was still `https://driftguard-zeta.vercel.app/` because Next.js App Router's `router.replace` is asynchronous (and also caused a redundant `searchParams` effect re-fetch).
 - **Root cause & fix:** Replaced `router.replace` with synchronous `window.history.replaceState` in `DriftGuardApp.tsx` so `?session=dg_...` updates immediately in the address bar without triggering a redundant Supabase reload.
+
+### Real Bug Caught Live — Stale `loadCloudSessionByToken` Overwriting Paper #02 + GoTrueClient Warning
+- **Symptom:** During live Playwright testing on `https://driftguard-zeta.vercel.app`, clicking `Save Score & Next Paper` on Paper #01 briefly advanced to Paper #02 and then snapped back to Paper #01.
+- **Root cause:** Next.js 16 intercepts `window.history.replaceState`, which still triggers `useSearchParams()` to emit a new object when `?session=dg_...` is appended. That re-ran the mount `useEffect`, which fetched the initial `current_index: 0` row from Supabase Postgres and resolved *after* the grader had already submitted Paper #01, overwriting React state back to Paper #01.
+- **Secondary finding:** Calling `createClient(...)` on every Supabase request triggered `Multiple GoTrueClient instances detected` console warnings.
+- **Fixes:**
+  1. Added `loadedTokenRef` in `DriftGuardApp.tsx` so `useEffect([searchParams])` skips re-fetching a session token that is already active in memory.
+  2. Cached `SupabaseClient` instances per `(sessionToken, ownerToken)` header pair in `supabaseStore.ts` with `detectSessionInUrl: false` and unique `storageKey`.

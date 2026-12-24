@@ -1,6 +1,6 @@
 "use client";
 
-import { useState, useEffect, useCallback } from "react";
+import { useState, useEffect, useCallback, useRef } from "react";
 import { useSearchParams } from "next/navigation";
 import type {
   DriftGuardSession,
@@ -42,6 +42,7 @@ export default function DriftGuardApp() {
   const [savedSessions, setSavedSessions] = useState<SessionSummary[]>([]);
   const [loadingSessions, setLoadingSessions] = useState(true);
   const [isStarting, setIsStarting] = useState(false);
+  const loadedTokenRef = useRef<string | null>(null);
 
   const refreshSavedSessions = useCallback(async () => {
     setLoadingSessions(true);
@@ -57,7 +58,8 @@ export default function DriftGuardApp() {
   useEffect(() => {
     void refreshSavedSessions();
     const token = searchParams.get("session");
-    if (token) {
+    if (token && loadedTokenRef.current !== token) {
+      loadedTokenRef.current = token;
       void (async () => {
         const { session: loaded, source } = await loadCloudSessionByToken(token);
         if (loaded) {
@@ -115,6 +117,7 @@ export default function DriftGuardApp() {
       };
 
       const { session: saved, synced } = await createCloudSession(draft);
+      loadedTokenRef.current = saved.sessionToken;
       setSession(saved);
       setSyncStatus(synced ? "cloud" : "local");
       setView("grading");
@@ -143,6 +146,7 @@ export default function DriftGuardApp() {
   async function handleResumeSession(token: string) {
     const { session: loaded, source } = await loadCloudSessionByToken(token);
     if (!loaded) return;
+    loadedTokenRef.current = loaded.sessionToken;
     setSession(loaded);
     setSyncStatus(source);
     setView(
@@ -234,6 +238,7 @@ export default function DriftGuardApp() {
   }
 
   function handleExitToSetup() {
+    loadedTokenRef.current = null;
     setView("setup");
     if (typeof window !== "undefined") {
       window.history.replaceState(null, "", "/");
