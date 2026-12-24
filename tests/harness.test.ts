@@ -1,0 +1,310 @@
+import { describe, it, expect } from "vitest";
+import JSZip from "jszip";
+import {
+  buildQueue,
+  computeSessionReport,
+  evaluateDrift,
+  exportCanvasCsv,
+  mulberry32,
+  resolveBackpressureGate,
+  rubricMaxPoints,
+  scoreToLetterGrade,
+  submitGradeToSession,
+} from "@/lib/harness";
+import {
+  parseStudentFromFilename,
+  stripIdentifyingInfo,
+  ingestUploadedFiles,
+} from "@/lib/ingest";
+import { DEFAULT_RUBRIC, getDemoSubmissions } from "@/data/demoStack";
+import type { DriftGuardSession, RubricCriterion } from "@/lib/types";
+
+function makeSession(
+  mode: "fast_track" | "full_stack",
+  seed: number
+): DriftGuardSession {
+  const subs = getDemoSubmissions();
+  const { submissions, queueOrder } = buildQueue(subs, mode, seed);
+  const now = new Date().toISOString();
+  return {
+    sessionToken: `dg_test_seed_${seed}`,
+    ownerToken: "ow_test_owner_token_123456",
+    title: `Sim Session ${seed}`,
+    mode,
+    rubric: DEFAULT_RUBRIC,
+    submissions,
+    queueOrder,
+    grades: [],
+    driftEvents: [],
+    currentIndex: 0,
+    isLocked: false,
+    pendingDriftEventId: null,
+    flaggedSlotIndices: [],
+    elapsedSeconds: 0,
+    completedAt: null,
+    createdAt: now,
+    updatedAt: now,
+  };
+}
+
+function scoresForTarget(
+  rubric: RubricCriterion[],
+  targetTotal: number
+): Record<string, number> {
+  const maxPts = rubricMaxPoints(rubric);
+  const ratio = Math.max(0, Math.min(1, targetTotal / maxPts));
+  const out: Record<string, number> = {};
+  let running = 0;
+  rubric.forEach((c, idx) => {
+    if (idx === rubric.length - 1) {
+      out[c.id] = Math.max(0, Math.min(c.maxPoints, Math.round(targetTotal - running)));
+    } else {
+      const val = Math.round(c.maxPoints * ratio);
+      out[c.id] = val;
+      running += val;
+    }
+  });
+  return out;
+}
+
+describe("DriftGuard Ingest & Blind Anonymization", () => {
+  it("parses Canvas bulk-download filenames including LATE submissions", () => {
+    const a = parseStudentFromFilename("alvarezsofia_482910_991201_essay.pdf", 0);
+    expect(a.studentId).toBe("482910");
+    expect(a.studentName.toLowerCase()).toContain("alvarez");
+
+    const b = parseStudentFromFilename("patelananya_LATE_482927_991218_final.docx", 1);
+    expect(b.studentId).toBe("482927");
+    expect(b.studentName.toLowerCase()).toContain("patel");
+  });
+
+  it("strips identifying headers and redacts residual names/IDs across all 25 demo essays", () => {
+    const subs = getDemoSubmissions();
+    expect(subs).toHaveLength(25);
+    for (const sub of subs) {
+      expect(sub.strippedHeaders.length).toBeGreaterThanOrEqual(1);
+      expect(sub.cleanedText).not.toContain(sub.studentId);
+      const [last, first] = sub.studentName.split(",").map((s) => s.trim());
+      if (first && last) {
+        expect(sub.cleanedText.toLowerCase()).not.toContain(
+          `${first} ${last}`.toLowerCase()
+        );
+      }
+      expect(sub.cleanedText).not.toMatch(/@[a-z0-9.-]+\.[a-z]{2,}/i);
+    }
+  });
+
+  it("ingests a real Canvas-style ZIP archive with TXT files and ignores __MACOSX", async () => {
+    const zip = new JSZip();
+    zip.file(
+      "smithjohn_90011_55110_essay.txt",
+      "Name: John Smith\nStudent ID: 90011\n\nThis essay argues for pedestrian plazas."
+    );
+    zip.file(
+      "doejane_90012_55111_essay.txt",
+      "Student: Jane Doe\nID: 90012\n\nTransit readiness must precede car bans."
+    );
+    zip.file("__MACOSX/._smithjohn_90011_55110_essay.txt", "garbage");
+    const bytes = await zip.generateAsync({ type: "arraybuffer" });
+    const file = new File([bytes], "submissions.zip", { type: "application/zip" });
+
+    const { submissions } = await ingestUploadedFiles([file]);
+    expect(submissions).toHaveLength(2);
+    for (const s of submissions) {
+      expect(s.cleanedText).not.toContain(s.studentId);
+      expect(s.cleanedText).not.toContain("Name:");
+      expect(s.cleanedText).not.toContain("Student:");
+    }
+  });
+});
+
+describe("DriftGuard 150-Run Seeded Grading-Session Simulations", () => {
+  it("runs 150 seeded sessions verifying randomization, anchor placement, layout mutation, drift gating, and Canvas CSV integrity", () => {
+    const TOTAL_SIMS = 150;
+    let fastTrackCount = 0;
+    let fullStackCount = 0;
+    let totalGatesFired = 0;
+    let totalAnchorsChecked = 0;
+    let rhoSum = 0;
+
+    for (let sim = 1; sim <= TOTAL_SIMS; sim++) {
+      const mode = sim % 2 === 0 ? "fast_track" : "full_stack";
+      if (mode === "fast_track") fastTrackCount++;
+      else fullStackCount++;
+
+      let session = makeSession(mode, sim * 7919);
+      const rng = mulberry32(sim * 104729);
+
+      // 1. Alphabetical bias removal check: never identical to alphabetical order
+      const canonicalSlots = session.queueOrder.filter((s) => !s.isSilentAnchor);
+      expect(canonicalSlots).toHaveLength(25);
+      const subMap = new Map(session.submissions.map((s) => [s.externalKey, s]));
+      const alphaRanks = canonicalSlots.map(
+        (s) => subMap.get(s.submissionKey)!.alphabeticalRank
+      );
+      const isIdentity = alphaRanks.every((r, idx) => r === idx + 1);
+      expect(isIdentity).toBe(false);
+
+      // 2. Blind labels never reveal student names, IDs, or "anchor"
+      for (const slot of session.queueOrder) {
+        const sub = subMap.get(slot.submissionKey)!;
+        expect(slot.blindLabel.toLowerCase()).not.toContain("anchor");
+        expect(slot.blindLabel).not.toContain(sub.studentName);
+        expect(slot.blindLabel).not.toContain(sub.studentId);
+      }
+
+      // 3. Silent anchor placement & non-semantic layout mutation invariants
+      const anchorSlots = session.queueOrder.filter((s) => s.isSilentAnchor);
+      if (mode === "fast_track") {
+        expect(anchorSlots).toHaveLength(1);
+        expect(anchorSlots[0].slotIndex).toBe(4); // 1-based #5
+        expect(anchorSlots[0].anchorOfSlotIndex).toBeLessThan(3);
+      } else {
+        expect(anchorSlots).toHaveLength(2);
+        expect(anchorSlots[0].slotIndex).toBe(14); // 1-based #15
+        expect(anchorSlots[1].slotIndex).toBe(26); // 1-based #27 (25 essays + 2 anchors)
+        expect(anchorSlots[0].anchorOfSlotIndex).toBeLessThan(5);
+      }
+
+      // Verify layout mutation: anchor MUST have strictly different layoutVariant from original
+      const seenVariantsByAnchorSub = new Set<string>();
+      const origSlot = session.queueOrder[anchorSlots[0].anchorOfSlotIndex!];
+      seenVariantsByAnchorSub.add(origSlot.layoutVariant);
+      for (const aSlot of anchorSlots) {
+        expect(seenVariantsByAnchorSub.has(aSlot.layoutVariant)).toBe(false);
+        seenVariantsByAnchorSub.add(aSlot.layoutVariant);
+      }
+
+      // 4. Simulate human grading with realistic fatigue drift on half the runs
+      const injectFatigueDrift = sim % 3 !== 0; // 100 drifting runs, 50 steady runs
+      const anchorOriginalScores = new Map<string, number>();
+
+      while (session.currentIndex < session.queueOrder.length) {
+        const slot = session.queueOrder[session.currentIndex];
+        let targetScore: number;
+
+        if (!slot.isSilentAnchor) {
+          // Base quality score 65..95
+          targetScore = Math.round(65 + rng() * 30);
+          if (anchorSlots.some((a) => a.submissionKey === slot.submissionKey)) {
+            anchorOriginalScores.set(slot.submissionKey, targetScore);
+          }
+        } else {
+          totalAnchorsChecked++;
+          const orig = anchorOriginalScores.get(slot.submissionKey) ?? 80;
+          if (injectFatigueDrift) {
+            // Force >= 12pt fatigue drop (guaranteed >= 10% and >= 1 letter grade)
+            targetScore = Math.max(40, orig - 12);
+          } else {
+            // Stay within +-2pts and same major letter band
+            const bandFloor = Math.floor(orig / 10) * 10;
+            const bandCeil = Math.min(99, bandFloor + 9);
+            targetScore = Math.min(bandCeil, Math.max(bandFloor, orig - 1));
+          }
+        }
+
+        const res = submitGradeToSession(session, {
+          criterionScores: scoresForTarget(session.rubric, targetScore),
+          comment: `Graded slot ${slot.slotIndex + 1}`,
+        });
+        session = res.nextSession;
+
+        if (slot.isSilentAnchor && injectFatigueDrift) {
+          // Gate MUST fire and lock the queue
+          expect(res.driftEvent).not.toBeNull();
+          expect(session.isLocked).toBe(true);
+          expect(session.pendingDriftEventId).toBe(res.driftEvent!.id);
+          totalGatesFired++;
+
+          // Attempting to submit next grade while locked MUST throw
+          expect(() =>
+            submitGradeToSession(session, {
+              criterionScores: scoresForTarget(session.rubric, 80),
+              comment: "Should fail while locked",
+            })
+          ).toThrow(/locked/i);
+
+          // Resolve Backpressure Gate
+          const resolution =
+            sim % 3 === 1
+              ? "keep_earlier"
+              : sim % 3 === 2
+              ? "reconciled"
+              : "keep_newer";
+          session = resolveBackpressureGate(session, {
+            eventId: res.driftEvent!.id,
+            resolution,
+            customReconciledScore:
+              resolution === "reconciled"
+                ? Math.round((res.driftEvent!.earlierScore + res.driftEvent!.anchorScore) / 2)
+                : undefined,
+            flagDriftWindow: true,
+          });
+          expect(session.isLocked).toBe(false);
+          expect(session.pendingDriftEventId).toBeNull();
+        } else if (slot.isSilentAnchor && !injectFatigueDrift) {
+          expect(res.driftEvent).toBeNull();
+          expect(session.isLocked).toBe(false);
+        }
+      }
+
+      // 5. Verify Canvas CSV export integrity
+      const csv = exportCanvasCsv(session.submissions, session.grades, session.rubric);
+      const lines = csv.trim().split("\n");
+      // 1 header + 25 unique students (ZERO duplicate silent anchor rows!)
+      expect(lines).toHaveLength(26);
+
+      // Every real student ID appears exactly once
+      for (const sub of session.submissions) {
+        const matches = lines.filter((l) => l.includes(sub.studentId));
+        expect(matches).toHaveLength(1);
+      }
+
+      // 6. Verify Session Drift Report stats
+      const report = computeSessionReport(session);
+      expect(report.totalUniquePapers).toBe(25);
+      expect(report.gradedUniquePapers).toBe(25);
+      rhoSum += report.alphabeticalSpearmanRho;
+    }
+
+    expect(fastTrackCount).toBe(75);
+    expect(fullStackCount).toBe(75);
+    expect(totalGatesFired).toBeGreaterThanOrEqual(100);
+    expect(totalAnchorsChecked).toBe(75 * 1 + 75 * 2);
+    // Average Spearman rho across 150 randomizations should be close to 0 (proving no alphabetical bias)
+    const meanRho = rhoSum / TOTAL_SIMS;
+    expect(Math.abs(meanRho)).toBeLessThan(0.15);
+  });
+
+  it("triggers Drift Detector on >= 1 letter grade boundary even when point delta < 10%", () => {
+    const earlier = {
+      slotIndex: 1,
+      submissionKey: "demo-01",
+      isSilentAnchor: false,
+      criterionScores: { thesis: 20, evidence: 25, counterargument: 20, clarity: 16 },
+      totalScore: 81, // B-
+      letterGrade: scoreToLetterGrade(81),
+      comment: "",
+      reconciledScore: null,
+      recheckCompleted: false,
+      gradedAt: new Date().toISOString(),
+    };
+    const anchor = {
+      ...earlier,
+      slotIndex: 4,
+      isSilentAnchor: true,
+      criterionScores: { thesis: 19, evidence: 24, counterargument: 19, clarity: 16 },
+      totalScore: 78, // C+ (crossed B -> C boundary with only -3pt delta)
+      letterGrade: scoreToLetterGrade(78),
+    };
+    const evt = evaluateDrift({
+      earlierGrade: earlier,
+      anchorGrade: anchor,
+      rubric: DEFAULT_RUBRIC,
+      allGrades: [earlier, anchor],
+    });
+    expect(evt).not.toBeNull();
+    expect(evt!.letterGradeSteps).toBe(1);
+    expect(evt!.scoreDelta).toBe(-3);
+  });
+});

@@ -1,0 +1,12 @@
+node_modules
+.next
+out
+build
+dist
+.env
+.env.local
+.env.*.local
+shots
+*.log
+.DS_Store
+public/pdf.worker.min.mjs
