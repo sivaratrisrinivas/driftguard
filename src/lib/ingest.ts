@@ -92,10 +92,10 @@ export function stripIdentifyingInfo(
     const trimmed = line.trim();
     const isTopRegion = i < 8;
 
-    if (isTopRegion && trimmed.length > 0) {
+    if (isTopRegion && trimmed.length > 0 && trimmed.length <= 80) {
       const lower = trimmed.toLowerCase();
       const matchesHeaderField = headerFieldRegex.test(trimmed);
-      const matchesEmail = emailRegex.test(trimmed) && trimmed.length < 80;
+      const matchesEmail = emailRegex.test(trimmed);
       const matchesExactName =
         nameLower.length >= 3 &&
         (lower === nameLower || lower === `by ${nameLower}`);
@@ -145,7 +145,10 @@ export async function extractTextFromBuffer(
   }
 
   if (lower.endsWith(".pdf")) {
-    const pdfjs = await import("pdfjs-dist");
+    const pdfjs =
+      typeof window === "undefined"
+        ? await import("pdfjs-dist/legacy/build/pdf.mjs")
+        : await import("pdfjs-dist");
     if (typeof window !== "undefined") {
       pdfjs.GlobalWorkerOptions.workerSrc = "/pdf.worker.min.mjs";
     }
@@ -159,12 +162,88 @@ export async function extractTextFromBuffer(
     for (let p = 1; p <= pdf.numPages; p++) {
       const page = await pdf.getPage(p);
       const textContent = await page.getTextContent();
-      const pageStr = textContent.items
-        .map((item) => ("str" in item ? item.str : ""))
-        .join(" ")
-        .replace(/\s{2,}/g, " ")
-        .trim();
-      if (pageStr) pages.push(pageStr);
+
+      const pdfLines: { text: string; y: number | null }[] = [];
+      let curText = "";
+      let curY: number | null = null;
+      let prevHadEOL = false;
+
+      const flushLine = () => {
+        const cleaned = curText.replace(/\s{2,}/g, " ").trim();
+        if (cleaned.length > 0) {
+          pdfLines.push({ text: cleaned, y: curY });
+        }
+        curText = "";
+        curY = null;
+      };
+
+      for (const rawItem of textContent.items) {
+        if (!("str" in rawItem)) continue;
+        const str = rawItem.str;
+        const itemY =
+          Array.isArray(rawItem.transform) && rawItem.transform.length >= 6
+            ? Number(rawItem.transform[5])
+            : null;
+        const hasEOL = "hasEOL" in rawItem && Boolean(rawItem.hasEOL);
+
+        if (prevHadEOL) {
+          flushLine();
+        } else if (
+          curText.length > 0 &&
+          curY !== null &&
+          itemY !== null &&
+          Math.abs(itemY - curY) > 2
+        ) {
+          flushLine();
+        }
+
+        if (str.length > 0) {
+          if (curY === null && itemY !== null) {
+            curY = itemY;
+          }
+          if (curText.length === 0) {
+            curText = str;
+          } else if (curText.endsWith(" ") || str.startsWith(" ")) {
+            curText += str;
+          } else {
+            curText += " " + str;
+          }
+        }
+
+        prevHadEOL = hasEOL;
+        if (hasEOL) {
+          flushLine();
+          prevHadEOL = false;
+        }
+      }
+      flushLine();
+
+      if (pdfLines.length === 0) continue;
+
+      // Estimate normal line spacing from positive vertical gaps
+      const gaps: number[] = [];
+      for (let i = 1; i < pdfLines.length; i++) {
+        const prevY = pdfLines[i - 1].y;
+        const nextY = pdfLines[i].y;
+        if (prevY !== null && nextY !== null) {
+          const gap = Math.abs(prevY - nextY);
+          if (gap > 2) gaps.push(gap);
+        }
+      }
+      gaps.sort((a, b) => a - b);
+      const normalGap =
+        gaps.length > 0 ? gaps[Math.floor(gaps.length / 2)] : 14;
+
+      let pageOut = pdfLines[0].text;
+      for (let i = 1; i < pdfLines.length; i++) {
+        const prevY = pdfLines[i - 1].y;
+        const nextY = pdfLines[i].y;
+        const gap =
+          prevY !== null && nextY !== null ? Math.abs(prevY - nextY) : 0;
+        const isParagraphBreak = gap > normalGap * 1.45 && gap > 4;
+        pageOut += (isParagraphBreak ? "\n\n" : "\n") + pdfLines[i].text;
+      }
+      if (pageOut.trim()) pages.push(pageOut.trim());
     }
     return pages.join("\n\n");
   }
@@ -214,7 +293,9 @@ export async function ingestUploadedFiles(
     }
   }
 
-  const built: SubmissionRecord[] = rawItems.map((item, idx) => {
+  const built: SubmissionRecord[] = [];
+  for (let idx = 0; idx < rawItems.length; idx++) {
+    const item = rawItems[idx];
     const meta = parseStudentFromFilename(item.filename, idx);
     // Also detect "Name: ..." header if filename was generic
     const headerNameMatch = item.text.match(/^\s*(?:name|student|author)\s*:\s*(.+)$/im);
@@ -235,18 +316,22 @@ export async function ingestUploadedFiles(
       resolvedMeta
     );
     const wordCount = cleanedText.split(/\s+/).filter(Boolean).length;
+    if (wordCount === 0) {
+      skipped.push(item.filename);
+      continue;
+    }
 
-    return {
-      externalKey: `sub-${String(idx + 1).padStart(3, "0")}`,
+    built.push({
+      externalKey: `sub-${String(built.length + 1).padStart(3, "0")}`,
       originalFilename: item.filename,
       studentName: resolvedMeta.studentName,
       studentId: resolvedMeta.studentId,
-      alphabeticalRank: idx + 1,
+      alphabeticalRank: built.length + 1,
       cleanedText,
       strippedHeaders,
       wordCount,
-    };
-  });
+    });
+  }
 
   return { submissions: assignAlphabeticalRanks(built), skipped };
 }

@@ -308,3 +308,69 @@ describe("DriftGuard 150-Run Seeded Grading-Session Simulations", () => {
     expect(evt!.scoreDelta).toBe(-3);
   });
 });
+
+function buildOnePagePdf(lines: { text: string; y: number }[]): ArrayBuffer {
+  const esc = (s: string) => s.replace(/\\/g, "\\\\").replace(/\(/g, "\\(").replace(/\)/g, "\\)");
+  const ops = lines
+    .map((l) => `BT /F1 12 Tf 1 0 0 1 72 ${l.y} Tm (${esc(l.text)}) Tj ET`)
+    .join("\n");
+  const objects: string[] = [
+    "1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n",
+    "2 0 obj\n<< /Type /Pages /Kids [3 0 R] /Count 1 >>\nendobj\n",
+    "3 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 4 0 R >> >> /Contents 5 0 R >>\nendobj\n",
+    "4 0 obj\n<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>\nendobj\n",
+    `5 0 obj\n<< /Length ${ops.length} >>\nstream\n${ops}\nendstream\nendobj\n`,
+  ];
+
+  let pdf = "%PDF-1.4\n";
+  const offsets: number[] = [0];
+  for (const obj of objects) {
+    offsets.push(pdf.length);
+    pdf += obj;
+  }
+  const xrefPos = pdf.length;
+  pdf += `xref\n0 ${objects.length + 1}\n0000000000 65535 f \n`;
+  for (let i = 1; i < offsets.length; i++) {
+    pdf += `${String(offsets[i]).padStart(10, "0")} 00000 n \n`;
+  }
+  pdf += `trailer\n<< /Size ${objects.length + 1} /Root 1 0 R >>\nstartxref\n${xrefPos}\n%%EOF\n`;
+
+  const bytes = new TextEncoder().encode(pdf);
+  return bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength);
+}
+
+describe("Bug 1: PDF line preservation and long header lines", () => {
+  it("keeps all essay text and strips Name and Student ID from a real one-page PDF", async () => {
+    const pdfBuf = buildOnePagePdf([
+      { text: "Name: John Smith", y: 720 },
+      { text: "Student ID: 90011", y: 704 },
+      { text: "Historic downtown streets work best when people come before through-traffic.", y: 672 },
+      { text: "Narrow lanes were never meant to hold two-ton private vehicles all day.", y: 656 },
+      { text: "Timed delivery windows and frequent shuttles keep shops and clinics open.", y: 624 },
+    ]);
+    const file = new File([pdfBuf], "smithjohn_90011_55110_essay.pdf", {
+      type: "application/pdf",
+    });
+
+    const { submissions, skipped } = await ingestUploadedFiles([file]);
+    expect(skipped).toHaveLength(0);
+    expect(submissions).toHaveLength(1);
+    const cleaned = submissions[0].cleanedText;
+    expect(cleaned).toContain("Historic downtown streets work best");
+    expect(cleaned).toContain("Timed delivery windows and frequent shuttles");
+    expect(cleaned).not.toContain("John Smith");
+    expect(cleaned).not.toContain("90011");
+  });
+
+  it("keeps essay text when a single long line starts with Name and Student ID", () => {
+    const longLine =
+      "Name: John Smith Student ID: 90011 This essay argues that historic downtown cores should prioritize pedestrians, frequent buses, and timed freight access.";
+    const { cleanedText } = stripIdentifyingInfo(longLine, {
+      studentName: "John Smith",
+      studentId: "90011",
+    });
+    expect(cleanedText).toContain("This essay argues that historic downtown cores");
+    expect(cleanedText).not.toContain("John Smith");
+    expect(cleanedText).not.toContain("90011");
+  });
+});

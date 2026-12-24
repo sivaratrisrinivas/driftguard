@@ -434,6 +434,17 @@ export default function SetupView({
               </p>
             )}
 
+            {skippedFiles.length > 0 && (
+              <div className="rounded-lg border border-[#B84A27]/25 bg-[#B84A27]/5 px-3 py-2 text-xs text-[#B84A27]">
+                <p className="font-medium">
+                  Skipped files ({skippedFiles.length}):
+                </p>
+                <p className="mt-1 font-mono text-[11px] break-all">
+                  {skippedFiles.join(", ")}
+                </p>
+              </div>
+            )}
+
             {uploadedSubs.length > 0 && (
               <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-[#2D5A47]/25 bg-[#2D5A47]/5 px-4 py-3">
                 <div className="flex items-center gap-2.5 text-sm text-[#1A1917]">
