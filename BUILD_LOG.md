@@ -89,3 +89,34 @@ Continuous running log of observations, design decisions, dead ends, surprises, 
   - `/workspace/driftguard/shots/driftguard-gate.png`
   - `/workspace/driftguard/shots/driftguard-report.png`
 - **Final status:** All acceptance criteria passed. Ready for handoff.
+
+## 2026-12-24 21:30 IST — Phase 7: Five-Bug Discipline Pass (Test-First, Local Only)
+
+Fixed five real bugs test-first (failing test verified before every fix, one commit per bug, no push/deploy):
+
+1. **Bug 1 — PDF essays going blank (`14465f4`):**
+   - *What broke & why:* `extractTextFromBuffer` joined all PDF text items with spaces into one line, so `stripIdentifyingInfo` matched `Name: ...` and deleted the entire page.
+   - *Fix:* Rebuilt PDF lines using `hasEOL` and `transform[5]` y-positions with paragraph-break gap detection; limited whole-line header deletion to `<= 80` chars (longer lines redact name/ID/email only); moved 0-word post-cleaning files into `skipped` and listed skipped filenames in `SetupView`.
+   - *Before -> After:* Real one-page `Name: John Smith` / `Student ID: 90011` PDF went from `""` (0 words) -> full essay text preserved with name & ID stripped (verified in Vitest and live headless Chrome upload flow).
+
+2. **Bug 2 — Student names leaking (`92ae47a`):**
+   - *What broke & why:* Canvas slug `smithjohn_90011_55110_essay.txt` parsed as `"Smithjohn"`, failing to match `"John Smith"` in text and exporting `"Smithjohn"` to CSV.
+   - *Fix:* Resolved real names from (a) `Name`/`Student`/`Author` headers, then (b) 2–3 neighbouring capitalised words matching the normalized filename slug (case/accent/hyphen/apostrophe insensitive). Redacted `"First Last"`, `"Last, First"`, `"Last First"` everywhere, and standalone first/last names only in the first 8 and last 3 lines (whole word, matching case — preserving `"London"` in essay bodies). Added `"name not confirmed"` inline input in `SetupView` that re-runs redaction.
+
+3. **Bug 3 — Drift alarm firing too easily (`420a85b`):**
+   - *What broke & why:* `evaluateDrift` fired on any letter-grade boundary crossing (`80 -> 79` fired; `89 -> 80` didn't).
+   - *Fix:* Fire strictly on `>= DRIFT_THRESHOLD_PERCENT` (`10` percentage points); keep letter change informational in the gate.
+   - *Measured 20,000-session simulation (`trueQuality ~ Uniform(65, 95)`, `noise SD = 3`, repeats at `#15` & `#27`):*
+     - **Before (no-drift false alarm):** `49.68%` of sessions.
+     - **After (no-drift false alarm):** `2.53%` at `#15`, `4.75%` across full session (`< 7%`).
+     - **After (steady drift by #15):** `5 pt` -> `11.07%` first / `43.97%` session; `8 pt` -> `26.95%` first / `84.49%` session; `12 pt` -> `57.00%` first / `99.35%` session.
+
+4. **Bug 4 — Alarm ignoring teacher's correction (`b78e529`):**
+   - *What broke & why:* Second anchor repeat compared against original `totalScore` even after `Keep Newer` or a custom reconciled score.
+   - *Fix:* Added `getAgreedScore` helper (excluding the repeat currently being graded; preferring original if total matches; returning `criterionScores: null` if no grade matches). Wired `evaluateDrift` to it, kept original grades intact for the report, and hid the criterion diff table + labeled `"Your agreed score"` in `BackpressureGateModal` when no breakdown matches.
+
+5. **Bug 5 — CSV criterion scores not summing to final score (`9863583`):**
+   - *What broke & why:* `exportCanvasCsv` printed the reconciled final score alongside the original criterion breakdown (`70, 44, 44`).
+   - *Fix:* Used `getAgreedScore` in `exportCanvasCsv` so `Keep Newer` exports `70, 35, 35` and unmatched custom reconciled scores leave criterion cells blank.
+
+- **Final checks:** `npm test` (15/15 PASS), `npm run typecheck` (0 errors), `npm run build` (PASS), local Playwright Chrome PDF upload flow (PASS, 0 console/page/HTTP errors).
