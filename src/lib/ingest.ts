@@ -5,6 +5,133 @@ import { assignAlphabeticalRanks } from "./harness";
 export interface ParsedStudentMeta {
   studentName: string;
   studentId: string;
+  filenameSlug?: string | null;
+  fromCanvasSlug?: boolean;
+}
+
+export function normalizeNameSlug(str: string): string {
+  return str
+    .normalize("NFD")
+    .replace(/[\u0300-\u036f]/g, "")
+    .toLowerCase()
+    .replace(/[-'\u2019\s,._]+/g, "");
+}
+
+function normalizeDisplayName(raw: string): string {
+  const trimmed = raw.trim().replace(/\s+/g, " ");
+  if (trimmed.includes(",")) {
+    const [last, ...rest] = trimmed.split(",");
+    const first = rest.join(",").trim();
+    if (first && last.trim()) {
+      return `${first} ${last.trim()}`;
+    }
+  }
+  return trimmed;
+}
+
+function extractNameParts(displayName: string): { first: string; last: string } | null {
+  const trimmed = displayName.trim();
+  if (!trimmed) return null;
+  if (trimmed.includes(",")) {
+    const [last, ...rest] = trimmed.split(",");
+    const first = rest.join(",").trim();
+    if (first && last.trim()) {
+      return { first, last: last.trim() };
+    }
+  }
+  const tokens = trimmed.split(/\s+/).filter(Boolean);
+  if (tokens.length < 2) return null;
+  return { first: tokens[0], last: tokens[tokens.length - 1] };
+}
+
+/**
+ * Resolves the real student name in priority order:
+ * (a) a Name / Student / Author header line,
+ * (b) 2 or 3 neighbouring capitalised words whose first and last words join
+ *     (in either order) to match the filename slug (case/accent/hyphen/apostrophe insensitive).
+ */
+export function resolveStudentNameFromText(
+  rawText: string,
+  meta: ParsedStudentMeta
+): { studentName: string; nameConfirmed: boolean } {
+  const normalized = rawText.replace(/\r\n/g, "\n").replace(/\r/g, "\n");
+  const lines = normalized.split("\n");
+
+  // (a) Header line check in first 10 lines (<= 80 chars)
+  const headerNameRe =
+    /^\s*(?:name|student|student\s*name|author)\s*[:\-]\s*(.+)$/i;
+  for (let i = 0; i < Math.min(10, lines.length); i++) {
+    const trimmed = lines[i].trim();
+    if (trimmed.length === 0 || trimmed.length > 80) continue;
+    const m = trimmed.match(headerNameRe);
+    if (m && m[1].trim().length >= 2) {
+      return {
+        studentName: normalizeDisplayName(m[1].trim()),
+        nameConfirmed: true,
+      };
+    }
+  }
+
+  // (b) 2 or 3 neighbouring capitalised words matching the filename slug
+  const slug = meta.filenameSlug ? normalizeNameSlug(meta.filenameSlug) : "";
+  if (slug.length >= 3) {
+    // Tokenize keeping word boundaries and tracking whether adjacent tokens are neighbours (spaces/punctuation within same line)
+    const capWordRe = /[\p{Lu}][\p{L}'\u2019\-.]*/gu;
+    for (const line of lines) {
+      const matches: { word: string; start: number; end: number }[] = [];
+      let m: RegExpExecArray | null;
+      capWordRe.lastIndex = 0;
+      while ((m = capWordRe.exec(line)) !== null) {
+        const word = m[0].replace(/[.,;:!?]+$/, "");
+        if (word.length > 0) {
+          matches.push({ word, start: m.index, end: m.index + m[0].length });
+        }
+      }
+
+      for (let i = 0; i < matches.length; i++) {
+        for (const span of [2, 3]) {
+          if (i + span > matches.length) continue;
+          // Ensure words are neighbouring (only whitespace between them)
+          let neighbouring = true;
+          for (let k = i; k < i + span - 1; k++) {
+            const between = line.slice(matches[k].end, matches[k + 1].start);
+            if (!/^\s+$/.test(between)) {
+              neighbouring = false;
+              break;
+            }
+          }
+          if (!neighbouring) continue;
+
+          const windowWords = matches.slice(i, i + span).map((x) => x.word);
+          const first = windowWords[0];
+          const last = windowWords[windowWords.length - 1];
+          const fl = normalizeNameSlug(first + last);
+          const lf = normalizeNameSlug(last + first);
+          const allFwd = normalizeNameSlug(windowWords.join(""));
+          const allRev = normalizeNameSlug(
+            [windowWords[windowWords.length - 1], ...windowWords.slice(0, -1)].join("")
+          );
+          if (fl === slug || lf === slug || allFwd === slug || allRev === slug) {
+            return {
+              studentName: windowWords.join(" "),
+              nameConfirmed: true,
+            };
+          }
+        }
+      }
+    }
+  }
+
+  // Fallback: confirmed only if filename already gave a multi-word non-generic name
+  if (
+    !meta.fromCanvasSlug &&
+    !meta.studentName.startsWith("Student ") &&
+    meta.studentName.trim().split(/\s+/).length >= 2
+  ) {
+    return { studentName: meta.studentName, nameConfirmed: true };
+  }
+
+  return { studentName: meta.studentName, nameConfirmed: false };
 }
 
 function titleCase(str: string): string {
@@ -39,6 +166,8 @@ export function parseStudentFromFilename(
     return {
       studentName: titleCase(rawName),
       studentId,
+      filenameSlug: canvasMatch[1],
+      fromCanvasSlug: true,
     };
   }
 
@@ -48,6 +177,8 @@ export function parseStudentFromFilename(
     return {
       studentName: titleCase(genericIdMatch[1].replace(/[_-]+/g, " ")),
       studentId: genericIdMatch[2],
+      filenameSlug: genericIdMatch[1],
+      fromCanvasSlug: false,
     };
   }
 
@@ -83,10 +214,23 @@ export function stripIdentifyingInfo(
   const headerFieldRegex =
     /^\s*(name|student|student\s*name|author|by|student\s*id|id|sis\s*id|canvas\s*id|email|netid|uin)\s*[:\-]\s*.+$/i;
   const emailRegex = /[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}/i;
-  const nameLower = meta.studentName.trim().toLowerCase();
+  const displayName = normalizeDisplayName(meta.studentName);
+  const parts = extractNameParts(meta.studentName);
   const idLower = meta.studentId.trim().toLowerCase();
 
-  const keptLines: string[] = [];
+  // Build full-name variants ("First Last", "Last, First", "Last First")
+  const fullNameVariants = new Set<string>();
+  if (meta.studentName.trim().length >= 3) fullNameVariants.add(meta.studentName.trim());
+  if (displayName.length >= 3) fullNameVariants.add(displayName);
+  if (parts) {
+    fullNameVariants.add(`${parts.first} ${parts.last}`);
+    fullNameVariants.add(`${parts.last}, ${parts.first}`);
+    fullNameVariants.add(`${parts.last} ${parts.first}`);
+  }
+  const fullVariantsLower = Array.from(fullNameVariants).map((v) => v.toLowerCase());
+
+  // 1. Strip short (<= 80 chars) identifying header lines in first 8 lines
+  const keptLines: { text: string; origIndex: number }[] = [];
   for (let i = 0; i < lines.length; i++) {
     const line = lines[i];
     const trimmed = line.trim();
@@ -96,35 +240,67 @@ export function stripIdentifyingInfo(
       const lower = trimmed.toLowerCase();
       const matchesHeaderField = headerFieldRegex.test(trimmed);
       const matchesEmail = emailRegex.test(trimmed);
-      const matchesExactName =
-        nameLower.length >= 3 &&
-        (lower === nameLower || lower === `by ${nameLower}`);
+      const matchesExactName = fullVariantsLower.some(
+        (v) => lower === v || lower === `by ${v}`
+      );
       const matchesExactId =
         idLower.length >= 3 &&
-        (lower === idLower || lower.includes(`id: ${idLower}`) || lower.includes(`#${idLower}`));
+        (lower === idLower ||
+          lower.includes(`id: ${idLower}`) ||
+          lower.includes(`#${idLower}`));
 
       if (matchesHeaderField || matchesEmail || matchesExactName || matchesExactId) {
         strippedHeaders.push(trimmed);
         continue;
       }
     }
-    keptLines.push(line);
+    keptLines.push({ text: line, origIndex: i });
   }
 
-  let body = keptLines.join("\n").replace(/^\n+/, "").trim();
-
-  // Redact any residual occurrence of the full student name or student ID in body text
-  if (meta.studentName.trim().length >= 3) {
-    const nameRe = new RegExp(escapeRegExp(meta.studentName.trim()), "gi");
-    body = body.replace(nameRe, "[REDACTED NAME]");
+  // 2. Redact full name variants everywhere; redact standalone first/last ONLY in first 8 and last 3 lines (whole word, matching case)
+  const sortedFullVariants = Array.from(fullNameVariants).sort(
+    (a, b) => b.length - a.length
+  );
+  const fullVariantRegexes = sortedFullVariants.map(
+    (v) => new RegExp(`(?<![\\p{L}\\p{N}_])${escapeRegExp(v)}(?![\\p{L}\\p{N}_])`, "giu")
+  );
+  const standalonePartRegexes: RegExp[] = [];
+  if (parts) {
+    for (const part of [parts.first, parts.last]) {
+      if (part.length >= 2) {
+        standalonePartRegexes.push(
+          new RegExp(`(?<![\\p{L}\\p{N}_])${escapeRegExp(part)}(?![\\p{L}\\p{N}_])`, "gu")
+        );
+      }
+    }
   }
-  if (meta.studentId.trim().length >= 3 && /^\d+$/.test(meta.studentId.trim())) {
-    const idRe = new RegExp(`\\b${escapeRegExp(meta.studentId.trim())}\\b`, "g");
-    body = body.replace(idRe, "[REDACTED ID]");
-  }
-  // Redact any email addresses in body
-  body = body.replace(/[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}/gi, "[REDACTED EMAIL]");
+  const idRe =
+    meta.studentId.trim().length >= 3 && /^\d+$/.test(meta.studentId.trim())
+      ? new RegExp(`\\b${escapeRegExp(meta.studentId.trim())}\\b`, "g")
+      : null;
 
+  const redactedLines = keptLines.map(({ text, origIndex }) => {
+    let out = text;
+    for (const re of fullVariantRegexes) {
+      out = out.replace(re, "[REDACTED NAME]");
+    }
+    const isEdgeLine = origIndex < 8 || origIndex >= lines.length - 3;
+    if (isEdgeLine) {
+      for (const re of standalonePartRegexes) {
+        out = out.replace(re, "[REDACTED NAME]");
+      }
+    }
+    if (idRe) {
+      out = out.replace(idRe, "[REDACTED ID]");
+    }
+    out = out.replace(
+      /[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}/gi,
+      "[REDACTED EMAIL]"
+    );
+    return out;
+  });
+
+  const body = redactedLines.join("\n").replace(/^\n+/, "").trim();
   return { cleanedText: body, strippedHeaders };
 }
 
@@ -297,14 +473,16 @@ export async function ingestUploadedFiles(
   for (let idx = 0; idx < rawItems.length; idx++) {
     const item = rawItems[idx];
     const meta = parseStudentFromFilename(item.filename, idx);
-    // Also detect "Name: ..." header if filename was generic
-    const headerNameMatch = item.text.match(/^\s*(?:name|student|author)\s*:\s*(.+)$/im);
-    const headerIdMatch = item.text.match(/^\s*(?:student\s*id|id)\s*:\s*([A-Za-z0-9-]+)$/im);
+    const { studentName, nameConfirmed } = resolveStudentNameFromText(
+      item.text,
+      meta
+    );
+    const headerIdMatch = item.text.match(
+      /^\s*(?:student\s*id|id)\s*[:\-]\s*([A-Za-z0-9-]+)$/im
+    );
     const resolvedMeta: ParsedStudentMeta = {
-      studentName:
-        meta.studentName.startsWith("Student ") && headerNameMatch
-          ? headerNameMatch[1].trim()
-          : meta.studentName,
+      ...meta,
+      studentName,
       studentId:
         meta.studentId.startsWith("ID-") && headerIdMatch
           ? headerIdMatch[1].trim()
@@ -330,6 +508,8 @@ export async function ingestUploadedFiles(
       cleanedText,
       strippedHeaders,
       wordCount,
+      nameConfirmed,
+      rawText: item.text,
     });
   }
 

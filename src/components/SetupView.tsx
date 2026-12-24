@@ -22,7 +22,7 @@ import type {
   SubmissionRecord,
 } from "@/lib/types";
 import { DEFAULT_RUBRIC } from "@/data/demoStack";
-import { ingestUploadedFiles } from "@/lib/ingest";
+import { ingestUploadedFiles, stripIdentifyingInfo } from "@/lib/ingest";
 import { rubricMaxPoints } from "@/lib/harness";
 
 interface SetupViewProps {
@@ -132,6 +132,30 @@ export default function SetupView({
     (sum, s) => sum + s.strippedHeaders.length,
     0
   );
+  const unconfirmedSubs = uploadedSubs.filter((s) => s.nameConfirmed === false);
+
+  function handleConfirmStudentName(externalKey: string, typedName: string) {
+    setUploadedSubs((prev) =>
+      prev.map((s) => {
+        if (s.externalKey !== externalKey) return s;
+        const cleanName = typedName.trim();
+        const sourceText = s.rawText ?? s.cleanedText;
+        const { cleanedText, strippedHeaders } = stripIdentifyingInfo(
+          sourceText,
+          { studentName: cleanName || s.studentName, studentId: s.studentId }
+        );
+        const wordCount = cleanedText.split(/\s+/).filter(Boolean).length;
+        return {
+          ...s,
+          studentName: cleanName || s.studentName,
+          cleanedText,
+          strippedHeaders,
+          wordCount,
+          nameConfirmed: cleanName.split(/\s+/).filter(Boolean).length >= 2,
+        };
+      })
+    );
+  }
 
   return (
     <div className="mx-auto max-w-4xl px-4 py-10 sm:px-6 sm:py-14">
@@ -442,6 +466,35 @@ export default function SetupView({
                 <p className="mt-1 font-mono text-[11px] break-all">
                   {skippedFiles.join(", ")}
                 </p>
+              </div>
+            )}
+
+            {unconfirmedSubs.length > 0 && (
+              <div className="rounded-xl border border-[#B84A27]/30 bg-[#B84A27]/5 p-4 space-y-2.5">
+                <p className="text-xs font-semibold text-[#B84A27]">
+                  Name not confirmed ({unconfirmedSubs.length}) — type the real
+                  student name to re-run redaction before starting:
+                </p>
+                {unconfirmedSubs.map((sub) => (
+                  <div
+                    key={sub.externalKey}
+                    className="flex flex-wrap items-center gap-2 text-xs"
+                  >
+                    <span className="font-mono text-[#64605A]">
+                      {sub.originalFilename}
+                    </span>
+                    <input
+                      type="text"
+                      defaultValue={sub.studentName}
+                      placeholder="First Last"
+                      onBlur={(e) =>
+                        handleConfirmStudentName(sub.externalKey, e.target.value)
+                      }
+                      className="min-w-[180px] flex-1 rounded-md border border-[#E6E1D8] bg-white px-2.5 py-1 text-xs text-[#1A1917]"
+                      aria-label={`Confirm student name for ${sub.originalFilename}`}
+                    />
+                  </div>
+                ))}
               </div>
             )}
 

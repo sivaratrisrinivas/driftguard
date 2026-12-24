@@ -374,3 +374,111 @@ describe("Bug 1: PDF line preservation and long header lines", () => {
     expect(cleanedText).not.toContain("90011");
   });
 });
+
+describe("Bug 2: Real student name resolution and body-safe redaction", () => {
+  it("redacts top line, mid-sentence, and self-introduction for Canvas slug smithjohn_90011_55110_essay.txt and exports real name", async () => {
+    const text = [
+      "John Smith",
+      "Urban Policy 210",
+      "",
+      "I, John Smith, argue that historic cores should prioritize pedestrians.",
+      "My name is John Smith and I have lived near a downtown transit hub for years.",
+    ].join("\n");
+    const file = new File([text], "smithjohn_90011_55110_essay.txt", {
+      type: "text/plain",
+    });
+
+    const { submissions } = await ingestUploadedFiles([file]);
+    expect(submissions).toHaveLength(1);
+    const sub = submissions[0];
+    expect(sub.studentName).toBe("John Smith");
+    expect(sub.cleanedText).not.toContain("John Smith");
+    expect(sub.cleanedText).not.toMatch(/\bJohn\b/);
+    expect(sub.cleanedText).not.toMatch(/\bSmith\b/);
+
+    const csv = exportCanvasCsv(submissions, [], DEFAULT_RUBRIC);
+    expect(csv).toContain("John Smith");
+    expect(csv).not.toContain("Smithjohn");
+  });
+
+  it("handles hyphenated names, accented names, and Last, First headers", async () => {
+    const hyphenFile = new File(
+      [[
+        "By Mary-Jane Parker",
+        "",
+        "As Mary-Jane Parker notes, timed freight windows reduce congestion.",
+      ].join("\n")],
+      "parkermaryjane_90021_55120_essay.txt",
+      { type: "text/plain" }
+    );
+
+    const accentFile = new File(
+      [[
+        "José García",
+        "",
+        "In this paper, José García evaluates Stockholm's cordon toll.",
+      ].join("\n")],
+      "garciajose_90022_55121_essay.txt",
+      { type: "text/plain" }
+    );
+
+    const lastFirstFile = new File(
+      [[
+        "Name: Chen, Mei-Ling",
+        "Student ID: 90023",
+        "",
+        "Mei-Ling Chen argues that pricing outperforms blanket bans.",
+        "Signed: Chen, Mei-Ling",
+      ].join("\n")],
+      "chenmeiling_90023_55122_essay.txt",
+      { type: "text/plain" }
+    );
+
+    const { submissions } = await ingestUploadedFiles([
+      hyphenFile,
+      accentFile,
+      lastFirstFile,
+    ]);
+    expect(submissions).toHaveLength(3);
+
+    const byId = new Map(submissions.map((s) => [s.studentId, s]));
+    expect(byId.get("90021")!.studentName).toBe("Mary-Jane Parker");
+    expect(byId.get("90021")!.cleanedText).not.toContain("Mary-Jane Parker");
+
+    expect(byId.get("90022")!.studentName).toBe("José García");
+    expect(byId.get("90022")!.cleanedText).not.toContain("José García");
+
+    expect(byId.get("90023")!.studentName).toBe("Mei-Ling Chen");
+    expect(byId.get("90023")!.cleanedText).not.toContain("Mei-Ling Chen");
+    expect(byId.get("90023")!.cleanedText).not.toContain("Chen, Mei-Ling");
+  });
+
+  it("keeps the word London in the main body of an essay by a student surnamed London", async () => {
+    const lines = [
+      "Name: Claire London",
+      "Student ID: 90030",
+      "Course: Urban Policy 210",
+      "Date: Oct 14",
+      "Section 2",
+      "Assignment 1",
+      "Draft Final",
+      "---",
+      "Line 9 filler paragraph introducing historic downtown street grids.",
+      "Line 10 filler discussing narrow pre-war pedestrian alleys and commerce.",
+      "In London, congestion pricing reduced inner-city traffic without hurting shops.",
+      "Line 12 filler on timed freight windows and paratransit access.",
+      "Line 13 filler on perimeter garages and bus rapid transit headways.",
+      "Line 14 filler concluding that pricing outperforms outright prohibition.",
+      "Line 15 closing sentence.",
+    ];
+    const file = new File([lines.join("\n")], "londonclaire_90030_55130_essay.txt", {
+      type: "text/plain",
+    });
+
+    const { submissions } = await ingestUploadedFiles([file]);
+    expect(submissions).toHaveLength(1);
+    expect(submissions[0].studentName).toBe("Claire London");
+    expect(submissions[0].cleanedText).not.toContain("Claire London");
+    expect(submissions[0].cleanedText).toContain("In London, congestion pricing");
+  });
+});

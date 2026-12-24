@@ -27,6 +27,8 @@ export interface SubmissionRecord {
   cleanedText: string;
   strippedHeaders: string[];
   wordCount: number;
+  nameConfirmed?: boolean;
+  rawText?: string;
 }
 
 export interface QueueSlot {
