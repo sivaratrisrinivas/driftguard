@@ -231,15 +231,24 @@ describe("DriftGuard 150-Run Seeded Grading-Session Simulations", () => {
               : sim % 3 === 2
               ? "reconciled"
               : "keep_newer";
+          const reconciledTarget =
+            resolution === "reconciled"
+              ? Math.round((res.driftEvent!.earlierScore + res.driftEvent!.anchorScore) / 2)
+              : undefined;
           session = resolveBackpressureGate(session, {
             eventId: res.driftEvent!.id,
             resolution,
-            customReconciledScore:
-              resolution === "reconciled"
-                ? Math.round((res.driftEvent!.earlierScore + res.driftEvent!.anchorScore) / 2)
-                : undefined,
+            customReconciledScore: reconciledTarget,
             flagDriftWindow: true,
           });
+          // Track updated agreed score so any subsequent anchor repeat drops >= 12 pts from the agreed score
+          const newAgreed =
+            resolution === "keep_earlier"
+              ? res.driftEvent!.earlierScore
+              : resolution === "keep_newer"
+              ? res.driftEvent!.anchorScore
+              : reconciledTarget!;
+          anchorOriginalScores.set(slot.submissionKey, newAgreed);
           expect(session.isLocked).toBe(false);
           expect(session.pendingDriftEventId).toBeNull();
         } else if (slot.isSilentAnchor && !injectFatigueDrift) {
@@ -578,5 +587,91 @@ describe("Bug 2: Real student name resolution and body-safe redaction", () => {
     expect(submissions[0].studentName).toBe("Claire London");
     expect(submissions[0].cleanedText).not.toContain("Claire London");
     expect(submissions[0].cleanedText).toContain("In London, congestion pricing");
+  });
+});
+
+describe("Bug 4: Drift alarm compares against the teacher's agreed score", () => {
+  function runFullStackWithAnchorScores(
+    firstAnchorResolution: {
+      resolution: "keep_earlier" | "keep_newer" | "reconciled";
+      customReconciledScore?: number;
+    },
+    origScore: number,
+    repeat1Score: number,
+    repeat2Score: number
+  ) {
+    let session = makeSession("full_stack", 4242);
+    const anchorSlots = session.queueOrder.filter((s) => s.isSilentAnchor);
+    expect(anchorSlots).toHaveLength(2);
+    const anchorSubKey = anchorSlots[0].submissionKey;
+    const repeat1SlotIdx = anchorSlots[0].slotIndex;
+    const repeat2SlotIdx = anchorSlots[1].slotIndex;
+
+    let secondAlarmFired = false;
+
+    while (session.currentIndex < session.queueOrder.length) {
+      const slot = session.queueOrder[session.currentIndex];
+      let target = 80;
+      if (slot.submissionKey === anchorSubKey) {
+        if (!slot.isSilentAnchor) target = origScore;
+        else if (slot.slotIndex === repeat1SlotIdx) target = repeat1Score;
+        else if (slot.slotIndex === repeat2SlotIdx) target = repeat2Score;
+      }
+
+      const res = submitGradeToSession(session, {
+        criterionScores: scoresForTarget(session.rubric, target),
+        comment: "",
+      });
+      session = res.nextSession;
+
+      if (slot.slotIndex === repeat1SlotIdx) {
+        expect(res.driftEvent).not.toBeNull();
+        session = resolveBackpressureGate(session, {
+          eventId: res.driftEvent!.id,
+          resolution: firstAnchorResolution.resolution,
+          customReconciledScore: firstAnchorResolution.customReconciledScore,
+          flagDriftWindow: false,
+        });
+      } else if (slot.slotIndex === repeat2SlotIdx && res.driftEvent) {
+        secondAlarmFired = true;
+        session = resolveBackpressureGate(session, {
+          eventId: res.driftEvent.id,
+          resolution: "keep_earlier",
+          flagDriftWindow: false,
+        });
+      }
+    }
+
+    return { session, secondAlarmFired };
+  }
+
+  it("88, then 72 with Keep Newer, then 72 again: no second alarm", () => {
+    const { secondAlarmFired } = runFullStackWithAnchorScores(
+      { resolution: "keep_newer" },
+      88,
+      72,
+      72
+    );
+    expect(secondAlarmFired).toBe(false);
+  });
+
+  it("88, then 72 with Keep Earlier, then 72 again: alarm fires", () => {
+    const { secondAlarmFired } = runFullStackWithAnchorScores(
+      { resolution: "keep_earlier" },
+      88,
+      72,
+      72
+    );
+    expect(secondAlarmFired).toBe(true);
+  });
+
+  it("88, then 72 reconciled to 80, then 79: no alarm", () => {
+    const { secondAlarmFired } = runFullStackWithAnchorScores(
+      { resolution: "reconciled", customReconciledScore: 80 },
+      88,
+      72,
+      79
+    );
+    expect(secondAlarmFired).toBe(false);
   });
 });

@@ -56,6 +56,7 @@ export default function BackpressureGateModal({
 
   const canUnlock = secondsLeft === 0 || bypassReady;
   const deltaSign = event.scoreDelta > 0 ? "+" : "";
+  const hasBreakdown = event.criterionDiffs.length > 0;
 
   async function handleUnlock() {
     if (!canUnlock || submitting) return;
@@ -136,7 +137,9 @@ export default function BackpressureGateModal({
           <div className="mt-4 grid grid-cols-2 gap-3">
             <div className="rounded-lg border border-[#EFECE6] bg-[#FAF8F5] p-3">
               <p className="font-mono text-[11px] uppercase text-[#64605A]">
-                Earlier · Paper #{String(event.earlierSlotIndex + 1).padStart(2, "0")}
+                {hasBreakdown
+                  ? `Earlier · Paper #${String(event.earlierSlotIndex + 1).padStart(2, "0")}`
+                  : "Your agreed score"}
               </p>
               <p className="mt-1 font-mono text-2xl font-semibold text-[#1A1917]">
                 {event.earlierScore}
@@ -159,6 +162,7 @@ export default function BackpressureGateModal({
           </div>
 
           {/* Criterion-by-criterion diffs */}
+          {hasBreakdown && (
           <div className="mt-4 overflow-x-auto">
             <table className="w-full text-left text-xs">
               <thead>
@@ -197,6 +201,7 @@ export default function BackpressureGateModal({
               </tbody>
             </table>
           </div>
+          )}
         </div>
 
         {/* Confirm True Score */}

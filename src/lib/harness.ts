@@ -240,6 +240,80 @@ export function buildQueue(
   return { submissions: ranked, queueOrder };
 }
 
+export interface AgreedScoreResult {
+  score: number;
+  letterGrade: string;
+  criterionScores: Record<string, number> | null;
+  sourceSlotIndex: number;
+}
+
+/**
+ * Returns a paper's current agreed score and matching criterion breakdown (if any).
+ * - With no reconciledScore, uses the original (non-anchor) grade.
+ * - Otherwise uses the original or an earlier repeat whose totalScore equals the
+ *   agreed score, preferring the original.
+ * - Never includes excludeSlotIndex (e.g., the repeat currently being graded).
+ * - If no grade matches the agreed score, returns criterionScores: null.
+ */
+export function getAgreedScore(params: {
+  submissionKey: string;
+  allGrades: GradeRecord[];
+  rubric: RubricCriterion[];
+  excludeSlotIndex?: number;
+}): AgreedScoreResult | null {
+  const { submissionKey, allGrades, rubric, excludeSlotIndex } = params;
+  const maxPts = rubricMaxPoints(rubric);
+
+  const candidates = allGrades.filter(
+    (g) =>
+      g.submissionKey === submissionKey &&
+      (excludeSlotIndex === undefined || g.slotIndex !== excludeSlotIndex)
+  );
+  const original = candidates.find((g) => !g.isSilentAnchor);
+  if (!original) return null;
+
+  if (original.reconciledScore === null) {
+    return {
+      score: original.totalScore,
+      letterGrade: original.letterGrade,
+      criterionScores: original.criterionScores,
+      sourceSlotIndex: original.slotIndex,
+    };
+  }
+
+  const agreed = original.reconciledScore;
+  const agreedLetter = scoreToLetterGrade(scoreToPercent(agreed, maxPts));
+
+  if (original.totalScore === agreed) {
+    return {
+      score: agreed,
+      letterGrade: agreedLetter,
+      criterionScores: original.criterionScores,
+      sourceSlotIndex: original.slotIndex,
+    };
+  }
+
+  const matchingRepeat = candidates
+    .filter((g) => g.isSilentAnchor && g.totalScore === agreed)
+    .sort((a, b) => a.slotIndex - b.slotIndex)[0];
+
+  if (matchingRepeat) {
+    return {
+      score: agreed,
+      letterGrade: agreedLetter,
+      criterionScores: matchingRepeat.criterionScores,
+      sourceSlotIndex: matchingRepeat.slotIndex,
+    };
+  }
+
+  return {
+    score: agreed,
+    letterGrade: agreedLetter,
+    criterionScores: null,
+    sourceSlotIndex: original.slotIndex,
+  };
+}
+
 export function evaluateDrift(params: {
   earlierGrade: GradeRecord;
   anchorGrade: GradeRecord;
@@ -249,7 +323,25 @@ export function evaluateDrift(params: {
 }): DriftEventRecord | null {
   const { earlierGrade, anchorGrade, rubric, allGrades } = params;
   const maxPts = rubricMaxPoints(rubric);
-  const earlierPct = scoreToPercent(earlierGrade.totalScore, maxPts);
+
+  const agreed =
+    getAgreedScore({
+      submissionKey: anchorGrade.submissionKey,
+      allGrades,
+      rubric,
+      excludeSlotIndex: anchorGrade.slotIndex,
+    }) ?? {
+      score: earlierGrade.reconciledScore ?? earlierGrade.totalScore,
+      letterGrade: earlierGrade.letterGrade,
+      criterionScores:
+        earlierGrade.reconciledScore === null ||
+        earlierGrade.reconciledScore === earlierGrade.totalScore
+          ? earlierGrade.criterionScores
+          : null,
+      sourceSlotIndex: earlierGrade.slotIndex,
+    };
+
+  const earlierPct = scoreToPercent(agreed.score, maxPts);
   const anchorPct = scoreToPercent(anchorGrade.totalScore, maxPts);
   const percentDiff = Math.abs(anchorPct - earlierPct);
   const letterSteps = Math.abs(
@@ -261,18 +353,20 @@ export function evaluateDrift(params: {
     return null;
   }
 
-  const criterionDiffs: CriterionDiff[] = rubric.map((c) => {
-    const e = earlierGrade.criterionScores[c.id] ?? 0;
-    const a = anchorGrade.criterionScores[c.id] ?? 0;
-    return {
-      criterionId: c.id,
-      criterionName: c.name,
-      maxPoints: c.maxPoints,
-      earlierScore: e,
-      anchorScore: a,
-      delta: Math.round((a - e) * 10) / 10,
-    };
-  });
+  const criterionDiffs: CriterionDiff[] = agreed.criterionScores
+    ? rubric.map((c) => {
+        const e = agreed.criterionScores![c.id] ?? 0;
+        const a = anchorGrade.criterionScores[c.id] ?? 0;
+        return {
+          criterionId: c.id,
+          criterionName: c.name,
+          maxPoints: c.maxPoints,
+          earlierScore: e,
+          anchorScore: a,
+          delta: Math.round((a - e) * 10) / 10,
+        };
+      })
+    : [];
 
   // Candidate drift window: up to 8 most recent non-anchor graded papers strictly before this anchor
   const windowSlots = allGrades
@@ -290,13 +384,13 @@ export function evaluateDrift(params: {
   return {
     id: params.eventId ?? crypto.randomUUID(),
     submissionKey: anchorGrade.submissionKey,
-    earlierSlotIndex: earlierGrade.slotIndex,
+    earlierSlotIndex: agreed.sourceSlotIndex,
     anchorSlotIndex: anchorGrade.slotIndex,
-    earlierScore: earlierGrade.totalScore,
-    earlierLetter: earlierGrade.letterGrade,
+    earlierScore: agreed.score,
+    earlierLetter: agreed.letterGrade,
     anchorScore: anchorGrade.totalScore,
     anchorLetter: anchorGrade.letterGrade,
-    scoreDelta: Math.round((anchorGrade.totalScore - earlierGrade.totalScore) * 10) / 10,
+    scoreDelta: Math.round((anchorGrade.totalScore - agreed.score) * 10) / 10,
     letterGradeSteps: letterSteps,
     criterionDiffs,
     resolution: null,
