@@ -76,3 +76,16 @@ Continuous running log of observations, design decisions, dead ends, surprises, 
 - **Fixes:**
   1. Added `loadedTokenRef` in `DriftGuardApp.tsx` so `useEffect([searchParams])` skips re-fetching a session token that is already active in memory.
   2. Cached `SupabaseClient` instances per `(sessionToken, ownerToken)` header pair in `supabaseStore.ts` with `detectSessionInUrl: false` and unique `storageKey`.
+
+## 2026-12-24 08:38 IST — Phase 6: Final Live Verification & Visual Inspection
+
+- **Live Playwright verification (`https://driftguard-zeta.vercel.app`):**
+  - Desktop (`1280×800`): Setup, Grading, Backpressure Gate, and Report all verified with **0px horizontal overflow**, **0 console errors**, **0 console warnings**, **0 page errors**, and **0 failed HTTP requests**.
+  - Mobile (`390×844`): Setup, Grading, and Report all verified with **0px horizontal overflow**.
+  - **Real Supabase Postgres cloud round-trip:** Created session in browser context A, graded 5 papers, triggered the Backpressure Gate on Paper #05 (`88 B+` vs `68 D`, `-20 pts`), unlocked and flagged Papers #1, #2, #4, then opened `?session=dg_...` in a **brand-new browser context with empty `localStorage`** and verified Paper #06 + 5 graded papers + flagged drift window restored cleanly from Postgres.
+- **Screenshots captured & visually inspected:**
+  - `/workspace/driftguard/shots/driftguard-setup.png`
+  - `/workspace/driftguard/shots/driftguard-grading.png`
+  - `/workspace/driftguard/shots/driftguard-gate.png`
+  - `/workspace/driftguard/shots/driftguard-report.png`
+- **Final status:** All acceptance criteria passed. Ready for handoff.
