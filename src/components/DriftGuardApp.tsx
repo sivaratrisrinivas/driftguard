@@ -1,7 +1,7 @@
 "use client";
 
 import { useState, useEffect, useCallback } from "react";
-import { useSearchParams, useRouter } from "next/navigation";
+import { useSearchParams } from "next/navigation";
 import type {
   DriftGuardSession,
   RubricCriterion,
@@ -33,7 +33,6 @@ import ReportView from "./ReportView";
 
 export default function DriftGuardApp() {
   const searchParams = useSearchParams();
-  const router = useRouter();
 
   const [view, setView] = useState<"setup" | "grading" | "report">("setup");
   const [session, setSession] = useState<DriftGuardSession | null>(null);
@@ -119,9 +118,9 @@ export default function DriftGuardApp() {
       setSession(saved);
       setSyncStatus(synced ? "cloud" : "local");
       setView("grading");
-      router.replace(`/?session=${encodeURIComponent(saved.sessionToken)}`, {
-        scroll: false,
-      });
+      if (typeof window !== "undefined") {
+        window.history.replaceState(null, "", `/?session=${encodeURIComponent(saved.sessionToken)}`);
+      }
       void refreshSavedSessions();
     } finally {
       setIsStarting(false);
@@ -149,9 +148,9 @@ export default function DriftGuardApp() {
     setView(
       loaded.currentIndex >= loaded.queueOrder.length ? "report" : "grading"
     );
-    router.replace(`/?session=${encodeURIComponent(loaded.sessionToken)}`, {
-      scroll: false,
-    });
+    if (typeof window !== "undefined") {
+      window.history.replaceState(null, "", `/?session=${encodeURIComponent(loaded.sessionToken)}`);
+    }
   }
 
   async function handleSubmitGrade(
@@ -236,7 +235,9 @@ export default function DriftGuardApp() {
 
   function handleExitToSetup() {
     setView("setup");
-    router.replace("/", { scroll: false });
+    if (typeof window !== "undefined") {
+      window.history.replaceState(null, "", "/");
+    }
     void refreshSavedSessions();
   }
 

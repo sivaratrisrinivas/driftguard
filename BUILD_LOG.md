@@ -54,3 +54,17 @@ Continuous running log of observations, design decisions, dead ends, surprises, 
 ### Surprise — `gitleaks --no-git` vs Tracked Git Scan
 - Running `gitleaks detect --source . --no-git` scanned 51 MB including `node_modules/`, `.next/`, and gitignored `.env.local`, producing 11 false/untracked hits.
 - After `git init` and committing tracked source files (with `.env.local`, `node_modules`, `.next`, and `*.tsbuildinfo` gitignored), `gitleaks detect --source .` scanned 468 KB across git history and reported **0 leaks found**.
+
+## 2026-12-24 08:31 IST — Phase 4: Public GitHub Repo & Vercel Production Deploy
+
+- **Public GitHub repo created & pushed:** `https://github.com/sivaratrisrinivas/driftguard` (branch `main`).
+- **Dead end hit & resolved (Vercel Git linking):** Calling `createGitProject` failed with HTTP 400 (`You need to add a Login Connection to your GitHub account first` on team `srini5`). Pivoted cleanly to `createProject` (non-git, Next.js framework + `NEXT_PUBLIC_SUPABASE_URL` & `NEXT_PUBLIC_SUPABASE_ANON_KEY` env vars) followed by `createDeployment` uploading all 28 tracked files directly to production.
+- **Production deployment live:** `https://driftguard-zeta.vercel.app` (`dpl_8pDaWFLsafkaxVnJSRbBmzUV3Gqj`, team `srini5`, Hobby plan, `$0` spend).
+  - `GET /`: HTTP 200, `X-Robots-Tag`: none (indexable).
+  - `GET /robots.txt`: HTTP 200 (`Allow: /`).
+  - `GET /icon.svg`: HTTP 200.
+
+## 2026-12-24 08:34 IST — Phase 5: Live Playwright Catch & Fix (`router.replace` Timing)
+
+- **What broke on live test:** Playwright launched Fast-Track Demo, verified `Synced` with Supabase Postgres, and immediately checked `page.url`, which was still `https://driftguard-zeta.vercel.app/` because Next.js App Router's `router.replace` is asynchronous (and also caused a redundant `searchParams` effect re-fetch).
+- **Root cause & fix:** Replaced `router.replace` with synchronous `window.history.replaceState` in `DriftGuardApp.tsx` so `?session=dg_...` updates immediately in the address bar without triggering a redundant Supabase reload.
