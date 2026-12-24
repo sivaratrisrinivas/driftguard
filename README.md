@@ -14,7 +14,7 @@ A calm, human-in-the-loop grading drift harness that wraps around a human grader
 3. **Live Goal Recitation**
    - Pins the active rubric criterion and score-band anchor excerpt (High / Mid / Low) directly above each score slider, keeping the grading standard at the active edge of working memory.
 4. **Drift Detector & 60-Second Backpressure Gate**
-   - If a re-injected anchor paper diverges by **>= 10%** or **>= 1 letter grade** from the grader's earlier score, the queue immediately locks, shows a side-by-side comparison with criterion-by-criterion diffs, and runs a 60-second recalibration gate before unlocking (with 1-click drift-window flagging).
+   - If a re-injected anchor paper diverges by **>= 10 percentage points** (`DRIFT_THRESHOLD_PERCENT = 10`) from the grader's earlier agreed score, the queue immediately locks, shows a side-by-side comparison with criterion-by-criterion diffs (plus any letter-grade change as information only), and runs a 60-second recalibration gate before unlocking (with 1-click drift-window flagging).
 5. **Canvas-Ready CSV Export & Session Drift Report**
    - Re-maps blind IDs back to real student names and Canvas IDs, excludes silent-anchor duplicates, applies reconciled scores, and plots score trajectory, sequential drift slope, self-consistency delta, and alphabetical-vs-blind Spearman `ρ`.
 
@@ -22,7 +22,20 @@ A calm, human-in-the-loop grading drift harness that wraps around a human grader
 
 - **Frontend:** Next.js 16.5.3 (App Router), TypeScript, Tailwind CSS
 - **Persistence:** Free-tier Supabase Postgres (`driftguard_sessions`, `driftguard_submissions`, `driftguard_grades`, `driftguard_drift_events`) with custom-header Row-Level Security (`x-driftguard-token` / `x-driftguard-owner`) and automatic browser `localStorage` fallback.
-- **Verification:** Vitest suite including 150 seeded grading-session simulations (`npm test`).
+- **Verification:** Vitest suite including 150 seeded end-to-end sessions and a 20,000-session seeded Monte Carlo simulation (`npm test`).
+
+### Drift Alarm Calibration (20,000 Seeded Full Sessions)
+
+Assumptions: true paper quality `Uniform(65, 95)`, normal grader noise `SD = 3`, anchor chosen from papers `#1–#5`, repeats at `#15` and `#27`, steady linear drift, threshold `>= 10` percentage points:
+
+| Scenario (drift by #15) | Caught at first repeat (#15) | Caught across full session (#15 or #27) |
+| --- | ---: | ---: |
+| No drift (false alarm) | 2.53% | 4.75% |
+| 5 pt drift | 11.07% | 43.97% |
+| 8 pt drift | 26.95% | 84.49% |
+| 12 pt drift | 57.00% | 99.35% |
+
+Mild drift (5 pts by #15) is frequently missed at the first repeat because normal grading noise (`SD = 3`) masks small shifts; keeping the threshold at 10 percentage points trades early sensitivity on small drift for keeping false alarms below 5% on steady graders.
 
 ## Running Locally
 

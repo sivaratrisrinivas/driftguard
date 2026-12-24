@@ -276,36 +276,134 @@ describe("DriftGuard 150-Run Seeded Grading-Session Simulations", () => {
     expect(Math.abs(meanRho)).toBeLessThan(0.15);
   });
 
-  it("triggers Drift Detector on >= 1 letter grade boundary even when point delta < 10%", () => {
-    const earlier = {
-      slotIndex: 1,
+  it("Bug 3: fires only when difference is >= 10 percentage points (80->79 and 89->80 do not fire; 88->78 fires)", () => {
+    const makeGrade = (slotIndex: number, total: number, isSilentAnchor: boolean) => ({
+      slotIndex,
       submissionKey: "demo-01",
-      isSilentAnchor: false,
-      criterionScores: { thesis: 20, evidence: 25, counterargument: 20, clarity: 16 },
-      totalScore: 81, // B-
-      letterGrade: scoreToLetterGrade(81),
+      isSilentAnchor,
+      criterionScores: scoresForTarget(DEFAULT_RUBRIC, total),
+      totalScore: total,
+      letterGrade: scoreToLetterGrade(total),
       comment: "",
       reconciledScore: null,
       recheckCompleted: false,
-      gradedAt: new Date().toISOString(),
-    };
-    const anchor = {
-      ...earlier,
-      slotIndex: 4,
-      isSilentAnchor: true,
-      criterionScores: { thesis: 19, evidence: 24, counterargument: 19, clarity: 16 },
-      totalScore: 78, // C+ (crossed B -> C boundary with only -3pt delta)
-      letterGrade: scoreToLetterGrade(78),
-    };
-    const evt = evaluateDrift({
-      earlierGrade: earlier,
-      anchorGrade: anchor,
-      rubric: DEFAULT_RUBRIC,
-      allGrades: [earlier, anchor],
+      gradedAt: "2026-12-24T00:00:00.000Z",
     });
-    expect(evt).not.toBeNull();
-    expect(evt!.letterGradeSteps).toBe(1);
-    expect(evt!.scoreDelta).toBe(-3);
+
+    const g80 = makeGrade(1, 80, false);
+    const g79 = makeGrade(4, 79, true);
+    expect(
+      evaluateDrift({ earlierGrade: g80, anchorGrade: g79, rubric: DEFAULT_RUBRIC, allGrades: [g80, g79] })
+    ).toBeNull();
+
+    const g89 = makeGrade(1, 89, false);
+    const g80r = makeGrade(4, 80, true);
+    expect(
+      evaluateDrift({ earlierGrade: g89, anchorGrade: g80r, rubric: DEFAULT_RUBRIC, allGrades: [g89, g80r] })
+    ).toBeNull();
+
+    const g88 = makeGrade(1, 88, false);
+    const g78 = makeGrade(4, 78, true);
+    const fired = evaluateDrift({
+      earlierGrade: g88,
+      anchorGrade: g78,
+      rubric: DEFAULT_RUBRIC,
+      allGrades: [g88, g78],
+    });
+    expect(fired).not.toBeNull();
+    expect(fired!.scoreDelta).toBe(-10);
+    expect(fired!.letterGradeSteps).toBe(1);
+  });
+
+  it("Bug 3: 20,000-session seeded simulation keeps false alarms < 7% and measures detection for 5, 8, and 12 pt drift by #15", () => {
+    const SESSIONS = 20000;
+    const rng = mulberry32(20261224);
+    const randNormal = () => {
+      let u1 = rng();
+      if (u1 < 1e-12) u1 = 1e-12;
+      const u2 = rng();
+      return Math.sqrt(-2 * Math.log(u1)) * Math.cos(2 * Math.PI * u2);
+    };
+
+    const runScenario = (driftAt15: number) => {
+      let caughtFirst = 0;
+      let caughtSession = 0;
+      const emptyCrit = { thesis: 0, evidence: 0, counterargument: 0, clarity: 0 };
+
+      for (let i = 0; i < SESSIONS; i++) {
+        const trueQuality = 65 + rng() * 30; // Uniform(65, 95)
+        const origPos = 1 + Math.floor(rng() * 5); // 1..5
+        const driftAt = (pos: number) => driftAt15 * ((pos - 1) / 14);
+
+        const sOrig = Math.max(0, Math.min(100, Math.round(trueQuality - driftAt(origPos) + randNormal() * 3)));
+        const s15 = Math.max(0, Math.min(100, Math.round(trueQuality - driftAt(15) + randNormal() * 3)));
+        const s27 = Math.max(0, Math.min(100, Math.round(trueQuality - driftAt(27) + randNormal() * 3)));
+
+        const gOrig = {
+          slotIndex: origPos - 1,
+          submissionKey: "sim",
+          isSilentAnchor: false,
+          criterionScores: emptyCrit,
+          totalScore: sOrig,
+          letterGrade: scoreToLetterGrade(sOrig),
+          comment: "",
+          reconciledScore: null,
+          recheckCompleted: false,
+          gradedAt: "2026-12-24T00:00:00.000Z",
+        };
+        const g15 = {
+          ...gOrig,
+          slotIndex: 14,
+          isSilentAnchor: true,
+          totalScore: s15,
+          letterGrade: scoreToLetterGrade(s15),
+        };
+        const g27 = {
+          ...gOrig,
+          slotIndex: 26,
+          isSilentAnchor: true,
+          totalScore: s27,
+          letterGrade: scoreToLetterGrade(s27),
+        };
+
+        const e1 = evaluateDrift({
+          earlierGrade: gOrig,
+          anchorGrade: g15,
+          rubric: DEFAULT_RUBRIC,
+          allGrades: [gOrig, g15],
+          eventId: "e1",
+        });
+        const e2 = evaluateDrift({
+          earlierGrade: gOrig,
+          anchorGrade: g27,
+          rubric: DEFAULT_RUBRIC,
+          allGrades: [gOrig, g15, g27],
+          eventId: "e2",
+        });
+
+        if (e1 !== null) caughtFirst++;
+        if (e1 !== null || e2 !== null) caughtSession++;
+      }
+
+      return {
+        firstPct: Math.round((caughtFirst / SESSIONS) * 10000) / 100,
+        sessionPct: Math.round((caughtSession / SESSIONS) * 10000) / 100,
+      };
+    };
+
+    const noDrift = runScenario(0);
+    const d5 = runScenario(5);
+    const d8 = runScenario(8);
+    const d12 = runScenario(12);
+
+    console.log(
+      `[20k-sim] no-drift false alarm: first=${noDrift.firstPct}% session=${noDrift.sessionPct}% | ` +
+        `drift=5pt: first=${d5.firstPct}% session=${d5.sessionPct}% | ` +
+        `drift=8pt: first=${d8.firstPct}% session=${d8.sessionPct}% | ` +
+        `drift=12pt: first=${d12.firstPct}% session=${d12.sessionPct}%`
+    );
+
+    expect(noDrift.sessionPct).toBeLessThan(7);
   });
 });
 

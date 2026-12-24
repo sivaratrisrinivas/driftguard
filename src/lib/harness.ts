@@ -11,6 +11,8 @@ import type {
   SubmissionRecord,
 } from "./types";
 
+export const DRIFT_THRESHOLD_PERCENT = 10;
+
 export const LAYOUT_VARIANTS: Record<
   LayoutVariantId,
   {
@@ -254,8 +256,8 @@ export function evaluateDrift(params: {
     scoreToMajorLetterIndex(anchorPct) - scoreToMajorLetterIndex(earlierPct)
   );
 
-  // Trigger threshold: >= 10% OR >= 1 letter grade
-  if (percentDiff < 10 && letterSteps < 1) {
+  // Trigger threshold: >= DRIFT_THRESHOLD_PERCENT percentage points only (letter change is informational)
+  if (percentDiff < DRIFT_THRESHOLD_PERCENT) {
     return null;
   }
 
